@@ -1,0 +1,24 @@
+{
+  "name": "quran-data-kemenag",
+  "version": "1.0.0",
+  "description": "TypeScript CLI tool to fetch, validate, and export Al-Qur'an data from Kementerian Agama RI (Kemenag) into UTF-8 JSON.",
+  "type": "module",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "bin": {
+    "quran-data-kemenag": "./dist/cli.js"
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "build:test": "tsc -p tsconfig.test.json",
+    "start": "node dist/cli.js",
+    "test": "pnpm run build:test && node --test dist-test/tests/*.test.js",
+    "clean": "node -e \"const fs = require('node:fs'); fs.rmSync('dist', { recursive: true, force: true }); fs.rmSync('dist-test', { recursive: true, force: true });\""
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.7.0"
+  }
+}

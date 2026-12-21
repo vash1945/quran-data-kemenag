@@ -1,0 +1,23 @@
+# Project instruction notes
+proyek.md
+
+# Dependencies
+node_modules/
+
+# Build outputs
+dist/
+dist-test/
+*.tsbuildinfo
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db
+
+# Downloaded audio files (large binary assets; redistribution rights unconfirmed)
+data/audio/**/*.m4a
+data/audio/**/*.mp3
+data/audio/**/*.part
+data/audio/*.m4a
+data/audio/*.mp3
+data/audio/*.part

@@ -1,0 +1,233 @@
+---
+name: Release
+
+"on":
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (e.g. v1.0.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: >-
+    release-${{ github.event_name == 'workflow_dispatch'
+    && inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+env:
+  NODE_VERSION: "22"
+  PNPM_VERSION: "12.30.1"
+  COREPACK_ENABLE_DOWNLOAD_PROMPT: "0"
+
+jobs:
+  build-and-package:
+    name: Build, Validate, and Package Dataset
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    outputs:
+      release_tag: ${{ steps.meta.outputs.release_tag }}
+      zip_name: ${{ steps.meta.outputs.zip_name }}
+      sha_name: ${{ steps.meta.outputs.sha_name }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Resolve and validate release tag
+        id: meta
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref_name }}
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          if [ "$EVENT_NAME" = "workflow_dispatch" ]; then
+            TAG="$INPUT_TAG"
+          else
+            TAG="$REF_NAME"
+          fi
+
+          SEMVER_RE='^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$'
+          if [[ ! "$TAG" =~ $SEMVER_RE ]]; then
+            echo "Invalid release tag format: '$TAG'." >&2
+            echo "Expected semantic version tag such as v1.0.0." >&2
+            exit 1
+          fi
+
+          ZIP_NAME="quran-data-kemenag-${TAG}.zip"
+          SHA_NAME="${ZIP_NAME}.sha256"
+
+          echo "release_tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "zip_name=$ZIP_NAME" >> "$GITHUB_OUTPUT"
+          echo "sha_name=$SHA_NAME" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: Enable PNPM via Corepack
+        run: |
+          corepack enable
+          corepack prepare "pnpm@${PNPM_VERSION}" --activate
+          pnpm --version
+
+      - name: Get PNPM store directory
+        id: pnpm-store
+        run: echo "path=$(pnpm store path --silent)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache PNPM store
+        uses: actions/cache@v4
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ runner.os }}-pnpm-${{ hashFiles('pnpm-lock.yaml') }}
+          restore-keys: |
+            ${{ runner.os }}-pnpm-
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Build TypeScript
+        run: pnpm build
+
+      - name: Run automated tests
+        run: pnpm test
+
+      - name: Validate exported dataset
+        run: pnpm start -- validate
+
+      - name: Package dataset ZIP and generate SHA256
+        env:
+          ZIP_NAME: ${{ steps.meta.outputs.zip_name }}
+          SHA_NAME: ${{ steps.meta.outputs.sha_name }}
+        run: |
+          set -euo pipefail
+
+          STAGING_DIR="release-assets/staging"
+          rm -rf release-assets
+          mkdir -p "$STAGING_DIR/data/surah" "$STAGING_DIR/data/audio"
+
+          cp "data/surah/surah-list.json" "$STAGING_DIR/data/surah/"
+          for i in $(seq 1 114); do
+            cp "data/surah/${i}.json" "$STAGING_DIR/data/surah/"
+          done
+          cp "data/audio/audio-urls.json" "$STAGING_DIR/data/audio/"
+
+          FILE_COUNT=$(find "$STAGING_DIR" -type f | wc -l)
+          if [ "$FILE_COUNT" -ne 116 ]; then
+            echo "Unexpected staged file count: $FILE_COUNT (expected 116)" >&2
+            exit 1
+          fi
+
+          (cd "$STAGING_DIR" && zip -r -q -X "../${ZIP_NAME}" data)
+          rm -rf "$STAGING_DIR"
+
+          (cd release-assets && sha256sum "${ZIP_NAME}" > "${SHA_NAME}")
+
+      - name: Verify ZIP contents and checksum
+        env:
+          ZIP_NAME: ${{ steps.meta.outputs.zip_name }}
+          SHA_NAME: ${{ steps.meta.outputs.sha_name }}
+        run: |
+          set -euo pipefail
+
+          ZIP_PATH="release-assets/${ZIP_NAME}"
+          ENTRIES=$(unzip -Z1 "$ZIP_PATH")
+
+          FORBIDDEN=(
+            'node_modules/'
+            '^dist/'
+            '^dist-test/'
+            '\.m4a$'
+            '\.mp3$'
+            '\.part$'
+            '\.tmp$'
+          )
+          for pattern in "${FORBIDDEN[@]}"; do
+            if echo "$ENTRIES" | grep -Eq "$pattern"; then
+              echo "Forbidden entry '$pattern' found in $ZIP_PATH" >&2
+              exit 1
+            fi
+          done
+
+          echo "$ENTRIES" | grep -Fxq "data/surah/surah-list.json"
+          echo "$ENTRIES" | grep -Fxq "data/audio/audio-urls.json"
+          for i in $(seq 1 114); do
+            echo "$ENTRIES" | grep -Fxq "data/surah/${i}.json"
+          done
+
+          (cd release-assets && sha256sum -c "${SHA_NAME}")
+
+      - name: Upload release assets as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: dataset-release-assets
+          path: |
+            release-assets/${{ steps.meta.outputs.zip_name }}
+            release-assets/${{ steps.meta.outputs.sha_name }}
+          if-no-files-found: error
+          retention-days: 7
+
+  publish-release:
+    name: Publish GitHub Release
+    needs: build-and-package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download release assets artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: dataset-release-assets
+          path: release-assets
+
+      - name: Verify checksum before publishing
+        env:
+          SHA_NAME: ${{ needs.build-and-package.outputs.sha_name }}
+        run: |
+          set -euo pipefail
+          (cd release-assets && sha256sum -c "${SHA_NAME}")
+
+      - name: Create GitHub Release and upload assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_SHA: ${{ github.sha }}
+          EVENT_NAME: ${{ github.event_name }}
+          RELEASE_TAG: ${{ needs.build-and-package.outputs.release_tag }}
+          ZIP_NAME: ${{ needs.build-and-package.outputs.zip_name }}
+          SHA_NAME: ${{ needs.build-and-package.outputs.sha_name }}
+        run: |
+          set -euo pipefail
+
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            echo "Release '$RELEASE_TAG' already exists." >&2
+            echo "Aborting to avoid overwriting published assets." >&2
+            exit 1
+          fi
+
+          if [ "$EVENT_NAME" = "push" ]; then
+            gh release create "$RELEASE_TAG" \
+              "release-assets/${ZIP_NAME}" \
+              "release-assets/${SHA_NAME}" \
+              --title "$RELEASE_TAG" \
+              --generate-notes \
+              --verify-tag
+          else
+            gh release create "$RELEASE_TAG" \
+              "release-assets/${ZIP_NAME}" \
+              "release-assets/${SHA_NAME}" \
+              --title "$RELEASE_TAG" \
+              --generate-notes \
+              --target "$GITHUB_SHA"
+          fi
