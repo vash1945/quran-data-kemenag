@@ -210,7 +210,8 @@ jobs:
         run: |
           set -euo pipefail
 
-          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+          if gh release view "$RELEASE_TAG" \
+            --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
             echo "Release '$RELEASE_TAG' already exists." >&2
             echo "Aborting to avoid overwriting published assets." >&2
             exit 1
@@ -220,6 +221,7 @@ jobs:
             gh release create "$RELEASE_TAG" \
               "release-assets/${ZIP_NAME}" \
               "release-assets/${SHA_NAME}" \
+              --repo "$GITHUB_REPOSITORY" \
               --title "$RELEASE_TAG" \
               --generate-notes \
               --verify-tag
@@ -227,6 +229,7 @@ jobs:
             gh release create "$RELEASE_TAG" \
               "release-assets/${ZIP_NAME}" \
               "release-assets/${SHA_NAME}" \
+              --repo "$GITHUB_REPOSITORY" \
               --title "$RELEASE_TAG" \
               --generate-notes \
               --target "$GITHUB_SHA"
